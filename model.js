@@ -62,3 +62,36 @@ function overlap(predicted, expected) {
   }
   return union === 0 ? 1 : intersection / union;
 }
+
+// Le relief vient de la photo. Seules les variations de texture à l'échelle
+// d'un pixel sont prélevées sur la proposition générée par diffusion.
+function applyDiffusionTexture(source, generated, mask, width, color) {
+  const output = new Uint8ClampedArray(source);
+  const rgb = color.slice(1).match(/../g).map(channel => parseInt(channel, 16));
+  const luminance = (pixels, i) =>
+    0.2126 * pixels[4*i] + 0.7152 * pixels[4*i+1] + 0.0722 * pixels[4*i+2];
+  let totalLight = 0, count = 0;
+  for (let i = 0; i < mask.length; i++) {
+    if (mask[i]) { totalLight += luminance(source, i); count++; }
+  }
+  if (!count) return output;
+  const meanLight = totalLight / count;
+  const height = mask.length / width;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      if (!mask[i]) continue;
+      let neighborhood = 0, samples = 0;
+      for (let ny = Math.max(0, y-1); ny <= Math.min(height-1, y+1); ny++) {
+        for (let nx = Math.max(0, x-1); nx <= Math.min(width-1, x+1); nx++) {
+          const j = ny * width + nx;
+          if (mask[j]) { neighborhood += luminance(generated, j); samples++; }
+        }
+      }
+      const grain = Math.max(-4, Math.min(4, luminance(generated, i) - neighborhood / samples));
+      const shade = (luminance(source, i) + 12) / (meanLight + 12);
+      for (let c = 0; c < 3; c++) output[4*i+c] = rgb[c] * shade + grain;
+    }
+  }
+  return output;
+}

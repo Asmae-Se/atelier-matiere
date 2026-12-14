@@ -1,5 +1,6 @@
 // Chaque essai garde ses entrées et son résultat exacts, indépendamment de la galerie JPEG.
 let currentTrial = null;
+let currentDiffusionCandidate = null;
 let trialDatabase;
 
 function maskFrame(values, width, height) {
@@ -43,14 +44,16 @@ async function persistTrial() {
   const trial = currentTrial, source = original, output = result;
   if (!trial || !output) return;
   const selection = mask.slice();
+  const candidate = currentDiffusionCandidate;
   const raw = rawSam?.mask, refined = refinedSam?.mask;
   $('keep-trial').disabled = true;
   try {
     const frame = maskFrame(selection, source.width, source.height);
-    const [photo, masque, image, samBrut, samDeuxPoints] = await Promise.all([
+    const [photo, masque, image, samBrut, samDeuxPoints, diffusionBrute] = await Promise.all([
       pngBlob(source), pngBlob(frame), pngBlob(output),
       raw ? pngBlob(maskFrame(raw, source.width, source.height)) : null,
-      refined ? pngBlob(maskFrame(refined, source.width, source.height)) : null
+      refined ? pngBlob(maskFrame(refined, source.width, source.height)) : null,
+      candidate ? pngBlob(candidate) : null
     ]);
     const digest = async data => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)),
       v => v.toString(16).padStart(2,'0')).join('');
@@ -59,7 +62,7 @@ async function persistTrial() {
     await new Promise((resolve, reject) => {
       const tx = db.transaction('essais', 'readwrite');
       tx.oncomplete = resolve; tx.onabort = () => reject(tx.error);
-      tx.objectStore('essais').add({info:{...trial, photoSHA256, masqueSHA256}, photo, masque, image, samBrut, samDeuxPoints});
+      tx.objectStore('essais').add({info:{...trial, photoSHA256, masqueSHA256}, photo, masque, image, samBrut, samDeuxPoints, diffusionBrute});
     });
     await listTrials();
     message('Essai conservé sur cet appareil avec ses images et ses paramètres.');
@@ -83,9 +86,9 @@ async function listTrials() {
   trialUrls.forEach(url=>URL.revokeObjectURL(url)); trialUrls = [];
   for (const entry of entries.reverse()) {
     const details = document.createElement('details'), title = document.createElement('summary');
-    title.textContent = entry.info.moteur + ' · ' + entry.info.masque + ' · graine ' + entry.info.graine + ' · ' + new Date(entry.info.date).toLocaleTimeString();
+    title.textContent = (entry.info.traitement || entry.info.moteur) + ' · ' + entry.info.masque + ' · graine ' + entry.info.graine + ' · ' + new Date(entry.info.date).toLocaleTimeString();
     details.append(title);
-    for (const [label, blob] of [['Photo',entry.photo],['SAM brut · un point',entry.samBrut],['SAM brut · deux points',entry.samDeuxPoints],['Masque utilisé',entry.masque],['Résultat',entry.image]]) {
+    for (const [label, blob] of [['Photo',entry.photo],['SAM brut · un point',entry.samBrut],['SAM brut · deux points',entry.samDeuxPoints],['Masque utilisé',entry.masque],['Proposition brute du serveur',entry.diffusionBrute],['Résultat',entry.image]]) {
       if (!blob) continue;
       const figure = document.createElement('figure'), caption = document.createElement('figcaption'), img = new Image();
       const url = URL.createObjectURL(blob); trialUrls.push(url);

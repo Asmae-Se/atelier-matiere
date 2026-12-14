@@ -81,8 +81,9 @@ function synthesize(){
   for(let j=0;j<m.weights.length;j++){const [dy,dx]=m.offsets[j];if(i%w>=dx&&Math.floor(i/w)>=dy)v+=m.weights[j]*field[i-dy*w-dx];}field[i]=Math.max(-45,Math.min(45,v));
   if(mask[i]){const k=4*i,lum=(.2126*dst[k]+.7152*dst[k+1]+.0722*dst[k+2])/128;for(let c=0;c<3;c++)dst[k+c]=rgb[c]*(.35+.65*lum)+field[i];}
  }return dst;}
-function finish(raw, trial){
+function finish(raw, trial, diffusionCandidate = null){
  currentTrial=trial;
+ currentDiffusionCandidate=diffusionCandidate;
  result=new ImageData(composite(original.data,raw,mask),edit.width,edit.height);
  const c=document.createElement('canvas');c.width=edit.width;c.height=edit.height;c.getContext('2d').putImageData(result,0,0);$('download').href=c.toDataURL('image/png');show();
 }
@@ -92,6 +93,7 @@ $('reading-room').onclick = () => {
   $('color').value = '#375541';
   $('texture').value = 'Velours';
   $('seed').value = '17';
+  if (useMaterialFinish) updateMaterialPrompt();
   message('Salle de lecture : velours vert forêt, variation 17. Cliquez sur Générer la finition locale.');
 };
 $('split').oninput=show;
@@ -107,6 +109,7 @@ $('diffuse').onclick = () => runAI('Diffusion', async (server, signal, start) =>
   if (!prompt) throw Error('Décrivez la finition souhaitée.');
   if (!$('seed').value || !Number.isSafeInteger(seed) || seed < 1 || seed > 4294967295) throw Error('Choisissez une graine entière entre 1 et 4294967295.');
   const frame = original;
+  const finishColor = useMaterialFinish ? $('color').value : null;
   const maskImage = maskFrame(selection, frame.width, frame.height);
   const [photo, region] = await Promise.all([pngBlob(frame), pngBlob(maskImage)]);
   const data = await gradioImage(server, 'retoucher', [photo, region, prompt, seed], frame.width, frame.height, signal);
@@ -116,18 +119,37 @@ $('diffuse').onclick = () => runAI('Diffusion', async (server, signal, start) =>
     return inside && (data.data[k] !== frame.data[k] || data.data[k+1] !== frame.data[k+1] || data.data[k+2] !== frame.data[k+2]);
   });
   if (!changed) throw Error('Aucun pixel sélectionné n’a changé. Vérifiez le masque et la consigne.');
+  const pixels = finishColor
+    ? applyDiffusionTexture(frame.data, data.data, selection, frame.width, finishColor)
+    : data.data;
   const seconds = (performance.now()-start)/1000;
-  finish(data.data, trialInfo('Diffusion', seed, prompt, seconds));
+  const trial = trialInfo('Diffusion', seed, prompt, seconds);
+  trial.traitement = finishColor ? 'Grain de diffusion sur la forme originale' : 'Diffusion libre';
+  finish(pixels, trial, finishColor ? data : null);
   aiMessage('Diffusion terminée en ' + seconds.toFixed(1) + ' s, envoi et réception compris.');
-  message('Variante par diffusion prête. Comparez puis conservez l’essai.');
+  message(finishColor ? 'Finition prête. La forme et les ombres proviennent de la photo, le grain de la diffusion.' : 'Variante par diffusion libre prête. Comparez puis conservez l’essai.');
 });
-$('use-finish').onclick = () => {
+let useMaterialFinish = true;
+function updateMaterialPrompt() {
   const material = {Velours:'velvet', Lin:'linen', 'Bouclé':'bouclé fabric'}[$('texture').value];
   $('prompt').value = material + ' upholstery, color ' + $('color').value + ', realistic fabric, preserve shape, lighting and shadows';
-  $('prompt').dispatchEvent(new Event('input'));
+}
+updateMaterialPrompt();
+$('use-finish').onclick = () => {
+  cancelAI(); syncAIControls();
+  useMaterialFinish = true;
+  updateMaterialPrompt();
+  $('diffuse').textContent = 'Appliquer la matière par diffusion';
+  aiMessage('La finition conserve la forme de la photo. Modifier le texte active la diffusion libre.');
 };
 for (const id of ['color','texture','seed','prompt']) {
   $(id).addEventListener('input', () => {
+    if (id === 'prompt') {
+      useMaterialFinish = false;
+      $('diffuse').textContent = 'Générer par diffusion libre';
+    } else if (useMaterialFinish && (id === 'color' || id === 'texture')) {
+      updateMaterialPrompt();
+    }
     if (aiTask) { cancelAI(); syncAIControls(); aiMessage('Paramètres modifiés. Relancez le calcul.'); }
   });
 }
