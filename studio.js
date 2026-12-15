@@ -19,20 +19,19 @@ async function openScene(url,isDemo){
  const f=Math.min(1,800/im.width,650/im.height);
  edit.width=compare.width=Math.max(1,Math.round(im.width*f));edit.height=compare.height=Math.max(1,Math.round(im.height*f));
  context.drawImage(im,0,0,edit.width,edit.height);original=context.getImageData(0,0,edit.width,edit.height);
- rawSam=null; refinedSam=null; maskBase=null; validatedMask=null; currentTrial=null;
- if(mode==='sam2')setMode('sam');
+ rawSam=null; validatedMask=null; currentTrial=null;
  demo=isDemo;reference=null;mask=new Uint8Array(edit.width*edit.height);history=[];result=null;$('download').removeAttribute('href');
  if(isDemo){const ref=await loadImage(maskURL);if(version!==stamp)return;context.drawImage(ref,0,0);const data=context.getImageData(0,0,edit.width,edit.height).data;reference=mask.map((_,i)=>Number(data[4*i]>127));}
  syncAIControls(); aiMessage(''); show();message('Touchez une surface puis ajustez la sélection.');
 }
 function snapshot(){
- history.push({pixels: mask.slice(), rawSam, refinedSam, maskBase});
+ history.push({pixels: mask.slice(), rawSam});
  if(history.length>8)history.shift();
 }
 function touch(e){
  const r=edit.getBoundingClientRect(),w=edit.width,h=edit.height;
  const x=Math.max(0,Math.min(w-1,Math.floor((e.clientX-r.left)*w/r.width))),y=Math.max(0,Math.min(h-1,Math.floor((e.clientY-r.top)*h/r.height)));
- if(mode==='sam' || mode==='sam2'){segmentSAM(x, y, mode==='sam2');return;}
+ if(mode==='sam'){segmentSAM(x, y);return;}
  if(mode==='auto'){const part=selectRegion(original.data,w,h,y*w+x,Number($('tol').value));for(let i=0;i<mask.length;i++)mask[i]|=part[i];}
  else {const rad=Number($('radius').value);for(let j=Math.max(0,y-rad);j<=Math.min(h-1,y+rad);j++)for(let i=Math.max(0,x-rad);i<=Math.min(w-1,x+rad);i++)if((i-x)**2+(j-y)**2<=rad**2)mask[j*w+i]=Number(mode==='add');}
  invalidate();
@@ -41,15 +40,14 @@ edit.onpointerdown=e=>{
  if(!original || !e.isPrimary)return;
  edit.setPointerCapture(e.pointerId);
  drawing=mode==='add' || mode==='remove';
- if(mode!=='sam' && mode!=='sam2')snapshot();
+ if(mode!=='sam')snapshot();
  try{touch(e);}catch(err){drawing=false;message(err.message);}
 };
 edit.onpointermove=e=>{if(e.isPrimary && drawing)touch(e);};
 edit.onpointerup=edit.onpointercancel=e=>{if(e.isPrimary)drawing=false;};
 const modeHints = {
  auto:'Sélection locale · Touchez une zone de couleur.',
- sam:'SAM · Touchez l’objet pour placer le premier point.',
- sam2:'SAM · Touchez une autre partie du même objet pour placer le deuxième point.',
+ sam:'SAM · Touchez l’objet pour placer un point.',
  add:'Pinceau · Glissez pour ajouter au masque.',
  remove:'Gomme · Glissez pour retirer du masque.'
 };
@@ -66,8 +64,7 @@ setMode('auto');
 $('clear').onclick=()=>{snapshot();mask.fill(0);invalidate();};$('undo').onclick=()=>{
  if(!history.length)return;
  const previous=history.pop();
- mask=previous.pixels; rawSam=previous.rawSam; refinedSam=previous.refinedSam; maskBase=previous.maskBase;
- if(mode==='sam2' && !rawSam)setMode('sam');
+ mask=previous.pixels; rawSam=previous.rawSam;
  invalidate();
  aiMessage('Dernier geste annulé.');
 };
@@ -159,8 +156,6 @@ if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol))navigator.s
 
 let aiTask = null;
 let rawSam = null;
-let refinedSam = null;
-let maskBase = null; // Proposition dont dérivent les corrections du masque courant.
 let validatedMask = null;
 
 function cancelAI() {
@@ -170,8 +165,6 @@ function cancelAI() {
 
 function syncAIControls() {
   $('restore-sam').disabled = !rawSam;
-  $('refine-sam').hidden = !rawSam;
-  $('restore-refined').hidden = !refinedSam;
   $('validate-mask').disabled = !!aiTask || !mask?.some(Boolean);
   $('diffuse').disabled = !validatedMask || !!aiTask;
 }
@@ -202,15 +195,12 @@ async function runAI(label, work) {
   }
 }
 
-async function segmentSAM(x, y, refine = false) {
-  const first = rawSam;
-  if (refine && !first) return;
-  const points = refine ? [first.point, [x, y]] : [[x, y]];
-  const label = refine ? 'SAM à deux points' : 'SAM à un point';
+async function segmentSAM(x, y) {
+  const label = 'SAM à un point';
   return runAI(label, async (server, signal, start) => {
     const frame = original;
-    const data = await gradioImage(server, refine ? 'affiner' : 'segmenter',
-      [await pngBlob(frame), ...points.flat()], frame.width, frame.height, signal);
+    const data = await gradioImage(server, 'segmenter',
+      [await pngBlob(frame), x, y], frame.width, frame.height, signal);
     if (signal.aborted || original !== frame) return;
     const proposal = new Uint8Array(mask.length);
     for (let i = 0; i < proposal.length; i++) {
@@ -221,10 +211,8 @@ async function segmentSAM(x, y, refine = false) {
     if (!proposal.some(Boolean)) throw Error('SAM a renvoyé un masque vide. Essayez un autre point.');
     snapshot();
     mask = proposal;
-    maskBase = {mask: proposal.slice(), point: points[0], points, seconds: (performance.now()-start)/1000,
+    rawSam = {mask: proposal.slice(), point: [x, y], seconds: (performance.now()-start)/1000,
       model: 'facebook/sam-vit-base', iou: reference ? overlap(proposal,reference) : null};
-    if (refine) refinedSam = maskBase;
-    else { rawSam = maskBase; refinedSam = null; }
     invalidate();
     setMode('add');
     aiMessage(label + ' reçu. Corrigez le masque ou validez-le.');
@@ -232,15 +220,14 @@ async function segmentSAM(x, y, refine = false) {
 }
 
 $('server').oninput = () => { cancelAI(); syncAIControls(); aiMessage('Adresse modifiée. Touchez l’objet en mode SAM.'); };
-function restoreProposal(proposal, label) {
-  if (!proposal) return;
+$('restore-sam').onclick = () => {
+  if (!rawSam) return;
   snapshot();
-  maskBase = proposal; mask = proposal.mask.slice();
-  invalidate(); setMode('add');
-  aiMessage(label + ' restauré.');
-}
-$('restore-sam').onclick = () => restoreProposal(rawSam, 'Masque brut à un point');
-$('restore-refined').onclick = () => restoreProposal(refinedSam, 'Masque brut à deux points');
+  mask = rawSam.mask.slice();
+  invalidate();
+  setMode('add');
+  aiMessage('Masque SAM à un point restauré.');
+};
 $('validate-mask').onclick = () => {
   if (!mask.some(Boolean)) return;
   validatedMask = mask.slice();

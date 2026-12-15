@@ -14,17 +14,15 @@ function maskFrame(values, width, height) {
 }
 
 function trialInfo(engine, seed, prompt, seconds) {
-  const base = maskBase === refinedSam && refinedSam ? 'SAM à deux points' : 'SAM à un point';
-  const isRaw = maskBase && mask.every((v, i) => v === maskBase.mask[i]);
+  const base = 'SAM à un point';
+  const isRaw = rawSam && mask.every((v, i) => v === rawSam.mask[i]);
   return {
     moteur: engine, modèle: engine === 'Diffusion' ? 'stable-diffusion-v1-5/stable-diffusion-inpainting' : 'Texture autorégressive locale',
     photo: demo ? 'Salon témoin' : 'Photo importée', dimensions: [original.width, original.height],
-    masque: maskBase ? (isRaw ? base + ' brut' : 'Corrigé depuis ' + base) : 'Sélection locale',
+    masque: rawSam ? (isRaw ? base + ' brut' : 'Corrigé depuis ' + base) : 'Sélection locale',
     pixels: mask.reduce((a,b) => a+b, 0), iou: reference ? overlap(mask,reference) : null,
     sam: rawSam ? {modèle: rawSam.model, point: rawSam.point, duréeAllerRetourS: rawSam.seconds, iouBrute: rawSam.iou,
-      points: rawSam.points, labels: [1],
-      affinage: refinedSam ? {points: refinedSam.points, labels: [1, 1],
-        duréeAllerRetourS: refinedSam.seconds, iouBrute: refinedSam.iou} : null} : null,
+      points: [rawSam.point], labels: [1]} : null,
     couleur: $('color').value, matière: $('texture').value, graine: seed, consigne: prompt,
     étapesDiffusion: engine === 'Diffusion' ? 28 : null, duréeTotaleS: seconds, date: new Date().toISOString()
   };
@@ -45,14 +43,13 @@ async function persistTrial() {
   if (!trial || !output) return;
   const selection = mask.slice();
   const candidate = currentDiffusionCandidate;
-  const raw = rawSam?.mask, refined = refinedSam?.mask;
+  const raw = rawSam?.mask;
   $('keep-trial').disabled = true;
   try {
     const frame = maskFrame(selection, source.width, source.height);
-    const [photo, masque, image, samBrut, samDeuxPoints, diffusionBrute] = await Promise.all([
+    const [photo, masque, image, samBrut, diffusionBrute] = await Promise.all([
       pngBlob(source), pngBlob(frame), pngBlob(output),
       raw ? pngBlob(maskFrame(raw, source.width, source.height)) : null,
-      refined ? pngBlob(maskFrame(refined, source.width, source.height)) : null,
       candidate ? pngBlob(candidate) : null
     ]);
     const digest = async data => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)),
@@ -62,7 +59,7 @@ async function persistTrial() {
     await new Promise((resolve, reject) => {
       const tx = db.transaction('essais', 'readwrite');
       tx.oncomplete = resolve; tx.onabort = () => reject(tx.error);
-      tx.objectStore('essais').add({info:{...trial, photoSHA256, masqueSHA256}, photo, masque, image, samBrut, samDeuxPoints, diffusionBrute});
+      tx.objectStore('essais').add({info:{...trial, photoSHA256, masqueSHA256}, photo, masque, image, samBrut, diffusionBrute});
     });
     await listTrials();
     message('Essai conservé sur cet appareil avec ses images et ses paramètres.');
@@ -88,7 +85,7 @@ async function listTrials() {
     const details = document.createElement('details'), title = document.createElement('summary');
     title.textContent = (entry.info.traitement || entry.info.moteur) + ' · ' + entry.info.masque + ' · graine ' + entry.info.graine + ' · ' + new Date(entry.info.date).toLocaleTimeString();
     details.append(title);
-    for (const [label, blob] of [['Photo',entry.photo],['SAM brut · un point',entry.samBrut],['SAM brut · deux points',entry.samDeuxPoints],['Masque utilisé',entry.masque],['Proposition brute du serveur',entry.diffusionBrute],['Résultat',entry.image]]) {
+    for (const [label, blob] of [['Photo',entry.photo],['SAM brut · un point',entry.samBrut],['Masque complémentaire archivé',entry.samDeuxPoints],['Masque utilisé',entry.masque],['Proposition brute du serveur',entry.diffusionBrute],['Résultat',entry.image]]) {
       if (!blob) continue;
       const figure = document.createElement('figure'), caption = document.createElement('figcaption'), img = new Image();
       const url = URL.createObjectURL(blob); trialUrls.push(url);
